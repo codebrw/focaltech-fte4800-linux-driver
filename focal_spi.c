@@ -623,12 +623,18 @@ static int focal_suspend(struct device *dev)
     if (!data)
         return 0;
 
+    mutex_lock(&focal_ctl_lock);
+    mutex_lock(&data->lock);
+
     /*
      * Hold the sensor in reset across suspend. focal_resume() releases it
      * and waits for the firmware to re-boot, so the analog front-end and
      * AGC come back clean instead of in a degraded post-s2idle state.
      */
     gpiod_set_value_cansleep(data->reset_gpio, 0);
+
+    mutex_unlock(&data->lock);
+    mutex_unlock(&focal_ctl_lock);
     return 0;
 }
 
@@ -636,20 +642,31 @@ static int focal_resume(struct device *dev)
 {
     struct spi_device *spi = to_spi_device(dev);
     struct focal_fp_data *data = spi_get_drvdata(spi);
+    int ret;
 
     if (!data)
         return 0;
+
+    mutex_lock(&focal_ctl_lock);
+    mutex_lock(&data->lock);
 
     /* The Intel LPSS SPI controller can lose its per-device setup across
      * s2idle; re-apply mode/speed/bits before the first transfer. */
     spi->mode = FTE4800_SPI_MODE;
     spi->bits_per_word = 8;
     spi->max_speed_hz = FTE4800_SPI_HZ;
-    if (spi_setup(spi))
-        dev_warn(dev, TAG "failed to restore SPI setup on resume\n");
+    ret = spi_setup(spi);
+    if (ret) {
+        dev_err(dev, TAG "failed to restore SPI setup on resume\n");
+        goto out;
+    }
 
-    focal_hw_reset(data);
-    return 0;
+    ret = focal_hw_reset(data);
+
+out:
+    mutex_unlock(&data->lock);
+    mutex_unlock(&focal_ctl_lock);
+    return ret;
 }
 
 static const struct dev_pm_ops focal_pm_ops = {

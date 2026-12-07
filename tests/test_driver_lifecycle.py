@@ -75,6 +75,29 @@ class DriverLifecycleTests(unittest.TestCase):
         ):
             self.assertIn(token, ioctl)
 
+    def test_pm_callbacks_serialize_hardware_access(self):
+        # Suspend/resume must take the same locks, in the same order, as the
+        # misc-device read/write/ioctl paths: focal_ctl_lock then data->lock.
+        for signature in ("static int focal_suspend",
+                          "static int focal_resume"):
+            body = function_body(signature)
+            ctl_lock = body.find("mutex_lock(&focal_ctl_lock);")
+            data_lock = body.find("mutex_lock(&data->lock);")
+            self.assertGreaterEqual(ctl_lock, 0, signature)
+            self.assertGreaterEqual(data_lock, 0, signature)
+            self.assertLess(ctl_lock, data_lock, signature)
+            self.assertIn("mutex_unlock(&data->lock);", body)
+            self.assertIn("mutex_unlock(&focal_ctl_lock);", body)
+
+    def test_resume_reports_spi_setup_failure(self):
+        # A failed SPI restore must be returned to the PM core, not hidden.
+        resume = function_body("static int focal_resume")
+        self.assertIn("ret = spi_setup(spi);", resume)
+        self.assertIn("dev_err(", resume)
+        self.assertIn("failed to restore SPI setup on resume", resume)
+        self.assertNotIn("dev_warn(", resume)
+        self.assertIn("return ret;", resume)
+
 
 if __name__ == "__main__":
     unittest.main()
